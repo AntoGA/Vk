@@ -5,6 +5,9 @@ on:
   pull_request:
     branches: [ main ]
 
+permissions:
+  contents: read
+
 jobs:
   reproducible-poc:
     runs-on: ubuntu-latest
@@ -13,6 +16,8 @@ jobs:
       matrix:
         python-version: ["3.11", "3.12"]
     env:
+      OMP_NUM_THREADS: '1'
+      MKL_NUM_THREADS: '1'
       PYTHONPATH: ${{ github.workspace }}
     steps:
       - uses: actions/checkout@v4
@@ -30,22 +35,15 @@ jobs:
       - name: Contract and checkpoint tests
         run: python -m pytest -q tests/ --junitxml=artifacts/tests.xml
       - name: E2E smoke run
-        run: python scripts/run_e2e_pipeline.py --num-users 32 --epochs 1 --batch-size 8 --output-dir artifacts/ci-e2e
+        run: python scripts/run_e2e_pipeline.py --num-users 32 --epochs 1 --batch-size 8 --device cpu --seed 42 --output-dir artifacts/ci-e2e
+      - name: Repeat seeded E2E smoke run
+        run: python scripts/run_e2e_pipeline.py --num-users 32 --epochs 1 --batch-size 8 --device cpu --seed 42 --output-dir artifacts/ci-e2e-repeat
       - name: Benchmark smoke run
         run: python scripts/benchmark.py --model artifacts/ci-e2e/model.pt --device cpu --warmup 1 --num-runs 3 --batch-size 1 --output artifacts/ci-benchmark.json
-      - name: Validate benchmark artifact
-        run: |
-          python - <<'PY'
-          import json
-          from pathlib import Path
-          p = Path('artifacts/ci-benchmark.json')
-          data = json.loads(p.read_text())
-          assert data['measured_runs'] == 3
-          assert data['latency_ms']['p50'] >= 0
-          assert data['commit_sha']
-          assert data['checkpoint'] == 'artifacts/ci-e2e/model.pt'
-          print(data)
-          PY
+      - name: Validate reproducibility and benchmark provenance
+        run: python scripts/validate_ci_evidence.py
+      - name: Record resolved environment
+        run: python -m pip freeze > artifacts/requirements-resolved.txt
       - name: Upload validation evidence
         if: always()
         uses: actions/upload-artifact@v4
@@ -55,4 +53,7 @@ jobs:
             artifacts/tests.xml
             artifacts/ci-e2e/results.json
             artifacts/ci-benchmark.json
-          if-no-files-found: warn
+            artifacts/ci-e2e-repeat/results.json
+            artifacts/ci-reproducibility.json
+            artifacts/requirements-resolved.txt
+          if-no-files-found: error
